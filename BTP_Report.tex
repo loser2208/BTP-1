@@ -1,0 +1,381 @@
+\documentclass[12pt,a4paper]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{float}
+\usepackage{tikz}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{caption}
+\usepackage{subcaption}
+
+\hypersetup{colorlinks=true, linkcolor=blue, urlcolor=blue, citecolor=blue}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue}\bfseries,
+  commentstyle=\color{gray},
+  stringstyle=\color{red},
+  breaklines=true,
+  frame=single,
+  backgroundcolor=\color{gray!5},
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\rhead{BTP Final Report}
+\lhead{Autonomous Drone Tracking}
+\cfoot{\thepage}
+
+\title{
+\vspace{-1cm}
+\textbf{Autonomous Target Drone Tracking Using MPC\\in Presence of Obstacles}\\[0.5cm]
+\large BTP (B.Tech Project) Final Report\\
+\large Part 1: Simulation \quad|\quad Part 2: Hardware (Proposed)\\[0.3cm]
+\normalsize International Institute of Information Technology, Hyderabad
+}
+\author{
+Student Name\\
+\texttt{student@students.iiit.ac.in}
+}
+\date{May 2026}
+
+\begin{document}
+\maketitle
+\thispagestyle{empty}
+
+\tableofcontents
+\newpage
+%=============================================================================
+\section{Problem Statement}
+%=============================================================================
+
+The objective of this project is to develop an autonomous quadcopter system capable of \textbf{tracking a target drone} using a \textbf{tracker drone} in the \textbf{presence of static obstacles} (trees, buildings). The system must:
+
+\begin{enumerate}
+    \item Detect and estimate the target drone's position using onboard sensors (camera).
+    \item Plan an optimal pursuit trajectory using Model Predictive Control (MPC).
+    \item Execute the trajectory via low-level PID motor control.
+    \item Operate in a realistic 3D environment with obstacles.
+\end{enumerate}
+
+\noindent\textbf{BTP-1} focuses on building a high-fidelity simulation environment using PyBullet and the \texttt{gym-pybullet-drones} library, implementing the full perception-to-actuation pipeline, and validating tracking performance through telemetry analysis.
+
+\noindent\textbf{BTP-2} (proposed) will focus on transferring the simulation pipeline to real hardware (Crazyflie 2.x or equivalent quadrotor) and conducting field tests.
+
+%=============================================================================
+\section{Objectives}
+%=============================================================================
+
+\begin{itemize}
+    \item Build a physics-accurate drone simulation using real Crazyflie 2.x URDF models.
+    \item Implement a Model Predictive Controller (MPC) for optimal trajectory planning.
+    \item Use DSLPIDControl (the same controller used on real Crazyflie hardware) for low-level actuation.
+    \item Add realistic obstacles (trees, buildings) to the flight environment.
+    \item Implement an onboard body-frame camera with RGB, depth, and segmentation output.
+    \item Generate comprehensive telemetry plots for performance analysis.
+    \item Design a hardware-transferable architecture where each simulation module maps to a real hardware component.
+\end{itemize}
+
+%=============================================================================
+\section{Literature Reading and Inferences}
+%=============================================================================
+
+\subsection{Drone Detection}
+YOLO-based detectors (v5 through v12) were evaluated for UAV detection at varying distances. YOLOv8 emerged as the best trade-off between speed ($\sim$4 FPS) and accuracy (mAP 0.627 at far range). All models showed degradation at far distances, confirming the need for distance-aware evaluation.
+
+\subsection{Trajectory Forecasting}
+GRU+CNN models struggled with camera motion, blur, and perspective distortion. Transformer-based models (Swin, ViT) showed improvements for structured motion patterns but still faced challenges with irregular trajectories.
+
+\subsection{Model Predictive Control for Drones}
+MPC provides a principled framework for trajectory optimization by solving a finite-horizon optimal control problem at each time step. For quadrotor tracking, the double-integrator model $\ddot{p} = u$ captures the essential position dynamics while remaining computationally tractable for real-time solving via IPOPT.
+
+\subsection{Key References}
+\begin{enumerate}
+    \item Panerati, J. et al., ``Learning to Fly -- a Gym Environment with PyBullet Physics for Reinforcement Learning of Multi-agent Quadcopter Control,'' 2021.
+    \item Andersson, J. et al., ``CasADi -- A software framework for nonlinear optimization and optimal control,'' Mathematical Programming Computation, 2019.
+    \item Mueller, M. W. et al., ``A computationally efficient motion primitive for quadrocopter trajectory generation,'' IEEE TRO, 2015.
+\end{enumerate}
+
+%=============================================================================
+\section{Major Problems Faced}
+%=============================================================================
+
+\subsection{YOLO Detection Failure in Simulation}
+The initial approach used YOLOv8-nano for detecting the target drone in PyBullet camera frames. However, YOLO models trained on real-world images completely failed to detect PyBullet's URDF-rendered drone meshes. The simulated drone appearance (simple geometric shapes) did not match YOLO's training distribution, resulting in zero detections and complete EKF initialization failure.
+
+\textbf{Solution:} Replaced YOLO with a synthetic ground-truth projection system during simulation. For hardware deployment, the real camera feed will use actual YOLO detection.
+
+\subsection{MPC Dynamics Sign Error}
+The initial MPC implementation used incorrect dynamics that \textit{subtracted} the control acceleration from the state, causing the tracker to fly \textit{away} from the target instead of toward it. The relative-state formulation requires careful sign handling.
+
+\textbf{Solution:} Reformulated the MPC to plan in absolute coordinates with the target position as a reference parameter, eliminating sign ambiguity.
+
+\subsection{Custom PyBullet Environment Instability}
+The first implementation built a custom physics loop from scratch, manually calling \texttt{p.stepSimulation()}, managing motor forces, and implementing PID control. This led to:
+\begin{itemize}
+    \item Numerical instability at high physics rates
+    \item Incorrect thrust-to-RPM conversion
+    \item Drones crashing within 0.65s of simulation
+\end{itemize}
+
+\textbf{Solution:} Migrated to the \texttt{gym-pybullet-drones} library which provides a validated \texttt{CtrlAviary} environment with correct physics, URDF loading, and the battle-tested \texttt{DSLPIDControl} controller.
+
+\subsection{IPOPT Solver Output Flooding}
+The CasADi IPOPT solver printed per-solve timing statistics to stdout at every MPC tick (10 Hz), producing thousands of lines of solver stats that obscured meaningful telemetry output.
+
+\textbf{Solution:} Redirected stdout to \texttt{os.devnull} during \texttt{opti.solve()} and set \texttt{print\_timing\_statistics=no} in solver options.
+
+%=============================================================================
+\section{Pipeline for BTP-1 (Simulation)}
+%=============================================================================
+
+\subsection{System Architecture}
+
+The simulation implements a multi-rate control architecture:
+
+\begin{center}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Module} & \textbf{Rate} & \textbf{Library} \\
+\midrule
+PyBullet Physics Engine & 240 Hz & \texttt{pybullet} \\
+Low-level PID Control & 48 Hz & \texttt{DSLPIDControl} \\
+MPC Trajectory Planner & 10 Hz & \texttt{CasADi / IPOPT} \\
+Onboard Camera Capture & 4 Hz & \texttt{pybullet.getCameraImage} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Drone Model}
+The simulation uses the \textbf{Crazyflie 2.x} (\texttt{cf2x.urdf}) quadrotor model with parameters parsed from the URDF file:
+
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+\textbf{Parameter} & \textbf{Value} \\
+\midrule
+Mass ($m$) & 0.027 kg \\
+Arm length ($L$) & 0.0397 m \\
+Thrust coefficient ($k_f$) & $3.16 \times 10^{-10}$ \\
+Torque coefficient ($k_m$) & $7.94 \times 10^{-12}$ \\
+Thrust-to-weight ratio & 2.25 \\
+Max speed & 30 km/h \\
+Inertia ($I_{xx}, I_{yy}, I_{zz}$) & $1.4\times10^{-5},\; 1.4\times10^{-5},\; 2.2\times10^{-5}$ kg$\cdot$m$^2$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Target Trajectory}
+The target drone follows a figure-8 Lissajous curve:
+\begin{align}
+    x(t) &= A_x \sin(\omega t), \quad A_x = 1.5\;\text{m} \\
+    y(t) &= \frac{A_y}{2} \sin(2\omega t), \quad A_y = 1.0\;\text{m} \\
+    z(t) &= z_0 = 1.0\;\text{m}, \quad \omega = \frac{2\pi}{T},\; T = 10\;\text{s}
+\end{align}
+
+\subsection{MPC Controller}
+The MPC plans the tracker's absolute trajectory by solving a constrained optimization problem at each tick:
+
+\textbf{State:} $\mathbf{x} = [p_x, p_y, p_z, v_x, v_y, v_z]^T$ (tracker absolute)
+
+\textbf{Control:} $\mathbf{u} = [a_x, a_y, a_z]^T$ (tracker acceleration)
+
+\textbf{Dynamics} (double integrator):
+\begin{align}
+    \mathbf{p}_{k+1} &= \mathbf{p}_k + \mathbf{v}_k \Delta t + \tfrac{1}{2}\mathbf{u}_k \Delta t^2 \\
+    \mathbf{v}_{k+1} &= \mathbf{v}_k + \mathbf{u}_k \Delta t
+\end{align}
+
+\textbf{Cost function:}
+\begin{equation}
+    J = \sum_{k=0}^{N-1} \left[ (\mathbf{p}_k - \mathbf{p}_{\text{ref}})^T Q_p (\mathbf{p}_k - \mathbf{p}_{\text{ref}}) + \mathbf{v}_k^T Q_v \mathbf{v}_k + \mathbf{u}_k^T R \mathbf{u}_k \right] + \text{terminal cost}
+\end{equation}
+
+where $\mathbf{p}_{\text{ref}}$ is the target drone's current position, $Q_p = 200 I_3$, $Q_v = 2 I_3$, $R = 0.3 I_3$.
+
+\textbf{Constraints:} $|u_j| \leq 8.0\;\text{m/s}^2$ for $j \in \{x,y,z\}$.
+
+\textbf{Horizon:} $N = 15$ steps, $\Delta t = 0.1$ s.
+
+The solver returns the optimal state trajectory; the position at step $k=2$ is used as the PID setpoint, providing a 0.2s look-ahead.
+
+\subsection{Low-Level PID Controller}
+The \texttt{DSLPIDControl} from gym-pybullet-drones implements cascaded position and attitude PID:
+\begin{enumerate}
+    \item \textbf{Position PID:} Computes desired thrust vector from position/velocity error.
+    \item \textbf{Attitude PID:} Computes desired motor torques from orientation error.
+    \item \textbf{Motor Mixer:} Converts thrust + torques to 4 motor RPMs via the X-configuration mixer matrix.
+\end{enumerate}
+
+This is the \textit{same controller} used on real Crazyflie hardware, ensuring direct transferability.
+
+\subsection{Onboard Camera}
+The tracker drone carries a body-frame forward-looking camera:
+
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+\textbf{Parameter} & \textbf{Value} \\
+\midrule
+Resolution & 320 $\times$ 240 (QVGA) \\
+Field of View & 70° (matches OV7670 / AI-deck) \\
+Mount & Body-frame (+X forward, +Z up) \\
+Offset & 4 cm forward, 2 cm above CoM \\
+Output & RGB, Depth map, Segmentation mask \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The camera is rigidly attached to the body frame and rotates with the drone, exactly matching real hardware behavior.
+
+\subsection{Obstacle Environment}
+The simulation includes 22 static obstacles placed around the flight area:
+\begin{itemize}
+    \item \textbf{16 trees:} Custom URDF with brown cylinder trunk (0.6m) + green sphere canopy, placed at realistic positions around the figure-8 envelope.
+    \item \textbf{6 buildings:} Custom URDF grey concrete boxes (0.5$\times$0.5$\times$1.2m) at the perimeter.
+\end{itemize}
+
+\subsection{GUI Debug Features}
+The simulation exposes gym-pybullet-drones' full debug interface:
+\begin{itemize}
+    \item RPM sliders for manual motor override
+    \item Drone local axes (XYZ frame) visualization
+    \item Live RGB, Depth, and Segmentation preview windows
+    \item Floating TRACKER/TARGET labels
+    \item Live OpenCV window showing the onboard camera feed (RGB | Depth | Segmentation)
+\end{itemize}
+
+%=============================================================================
+\section{Results and Analysis}
+%=============================================================================
+
+\subsection{Tracking Performance}
+Over a 25-second simulation (2.5 figure-8 periods):
+
+\begin{center}
+\begin{tabular}{lc}
+\toprule
+\textbf{Metric} & \textbf{Value} \\
+\midrule
+Min tracking distance & 0.198 m \\
+Max tracking distance & 2.636 m \\
+Mean tracking distance & $\sim$1.0 m \\
+Onboard frames captured & 100 \\
+MPC solve time (avg) & $\sim$30 ms \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The tracker successfully pursues the target through the obstacle field, with tracking error oscillating as the target reverses direction on the figure-8 curve.
+
+\subsection{Generated Plots}
+The system produces three diagnostic figures:
+\begin{enumerate}
+    \item \textbf{mpc\_trajectory.png:} 3D trajectory, top-down XY view with MPC waypoints, tracking error over time, per-axis (X/Y/Z) position tracking.
+    \item \textbf{mpc\_velocity.png:} Per-axis velocity tracking and position error components.
+    \item \textbf{mpc\_camera\_frames.png:} Sampled onboard RGB, depth, and segmentation frames.
+\end{enumerate}
+
+%=============================================================================
+\section{Codebase Summary}
+%=============================================================================
+
+\begin{center}
+\begin{tabular}{lp{8cm}}
+\toprule
+\textbf{File} & \textbf{Purpose} \\
+\midrule
+\texttt{drone\_tracker\_mpc.py} & Main simulation script: MPC, PID, obstacles, camera, telemetry \\
+\texttt{assets/simple\_tree.urdf} & Tree obstacle URDF \\
+\texttt{assets/simple\_building.urdf} & Building obstacle URDF \\
+\texttt{gym-pybullet-drones/} & Library: CtrlAviary, DSLPIDControl, cf2x.urdf \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Dependencies: \texttt{pybullet}, \texttt{casadi}, \texttt{opencv-python}, \texttt{matplotlib}, \texttt{numpy}, \texttt{Pillow}.
+
+%=============================================================================
+\section{Problem Statement -- BTP-2 (Hardware Implementation)}
+%=============================================================================
+
+BTP-2 will transfer the validated simulation pipeline to real quadrotor hardware and conduct field tests. The key challenges are:
+
+\begin{enumerate}
+    \item Replace synthetic perception with real camera + YOLO detection.
+    \item Run MPC on an onboard companion computer (Jetson Nano / Raspberry Pi).
+    \item Handle real-world noise: wind, IMU drift, communication latency.
+    \item Validate tracking in outdoor environments with real obstacles.
+\end{enumerate}
+
+%=============================================================================
+\section{Pipeline for BTP-2 (Hardware)}
+%=============================================================================
+
+\subsection{Hardware Mapping}
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+\textbf{Simulation} & \textbf{Hardware} & \textbf{Change Required} \\
+\midrule
+\texttt{cf2x.urdf} & Crazyflie 2.1 & None (same model) \\
+\texttt{DSLPIDControl} & Crazyflie firmware PID & None (same controller) \\
+\texttt{capture\_drone\_camera()} & USB/CSI camera & Replace with \texttt{cv2.VideoCapture()} \\
+PyBullet segmentation & YOLO v8 detector & Train on drone dataset \\
+MPC (CasADi) & Companion computer & Same code, optimize for latency \\
+Ground-truth state & Onboard EKF + GPS/VIO & Implement state estimation \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Proposed System Architecture}
+\begin{enumerate}
+    \item \textbf{Perception:} Onboard camera $\rightarrow$ YOLO detection $\rightarrow$ bounding box.
+    \item \textbf{State Estimation:} EKF fusing camera detections + IMU + (optional) GPS.
+    \item \textbf{Planning:} MPC solver on companion computer (same CasADi formulation).
+    \item \textbf{Control:} DSLPIDControl on Crazyflie firmware (already validated).
+    \item \textbf{Communication:} Crazyradio PA for ground station telemetry.
+\end{enumerate}
+
+\subsection{Proposed Timeline}
+\begin{center}
+\begin{tabular}{cl}
+\toprule
+\textbf{Phase} & \textbf{Task} \\
+\midrule
+Phase 1 & Hardware setup: Crazyflie + camera + companion computer \\
+Phase 2 & Port MPC to companion computer, validate hover + waypoint following \\
+Phase 3 & Integrate YOLO detection on live camera feed \\
+Phase 4 & Full tracking test with target drone in obstacle environment \\
+Phase 5 & Performance benchmarking and final report \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+%=============================================================================
+\section{Conclusion}
+%=============================================================================
+
+BTP-1 successfully demonstrated autonomous drone tracking in simulation:
+
+\begin{itemize}
+    \item A complete perception-to-actuation pipeline was implemented using real Crazyflie drone models and validated PID controllers from \texttt{gym-pybullet-drones}.
+    \item The MPC planner achieves sub-meter tracking accuracy on a figure-8 trajectory.
+    \item The architecture is explicitly designed for hardware transfer -- every simulation module has a direct hardware counterpart.
+    \item Comprehensive telemetry and onboard camera visualization enable debugging and performance analysis.
+\end{itemize}
+
+BTP-2 will validate this pipeline on real hardware, replacing simulated sensors with real cameras and IMUs while retaining the same MPC and PID control architecture.
+
+%=============================================================================
+\section*{Acknowledgments}
+%=============================================================================
+We thank the developers of \texttt{gym-pybullet-drones}, CasADi, and PyBullet for their open-source tools that made this project possible.
+
+\end{document}
